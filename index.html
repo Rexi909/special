@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Gesture Particles - Rico Project</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Inter', sans-serif; color: white; }
+        canvas { display: block; }
+        #ui-container {
+            position: absolute; top: 20px; left: 20px; z-index: 10;
+            background: rgba(0,0,0,0.8); padding: 20px; border-radius: 15px;
+            backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.1); width: 220px;
+        }
+        .video-container {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 240px; height: 180px; border-radius: 12px; overflow: hidden;
+            border: 2px solid #00d2ff; transform: scaleX(-1);
+            box-shadow: 0 0 20px rgba(0,210,255,0.3);
+        }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        h3 { margin: 0 0 15px 0; font-size: 18px; color: #00d2ff; letter-spacing: 1px; }
+        label { display: block; font-size: 12px; margin-bottom: 8px; opacity: 0.8; }
+        input[type="color"] { width: 100%; border: none; height: 35px; cursor: pointer; background: none; margin-bottom: 15px; }
+        button {
+            background: linear-gradient(45deg, #00d2ff, #3a7bd5); color: white;
+            border: none; padding: 10px; border-radius: 8px; cursor: pointer;
+            width: 100%; font-weight: 600; transition: 0.3s;
+        }
+        button:hover { transform: translateY(-2px); box-shadow: 0 5px 15px rgba(0,210,255,0.4); }
+        #gesture-indicator {
+            position: absolute; top: 20px; right: 20px; font-size: 44px;
+            background: rgba(255,255,255,0.05); width: 80px; height: 80px;
+            display: flex; align-items: center; justify-content: center;
+            border-radius: 50%; border: 1px solid rgba(255,255,255,0.1);
+            transition: transform 0.1s;
+        }
+        #hand-cursor {
+            position: absolute; pointer-events: none; z-index: 20;
+            width: 28px; height: 28px; border-radius: 50%;
+            background: rgba(0,210,255,0.25);
+            border: 2px solid #00d2ff;
+            box-shadow: 0 0 12px rgba(0,210,255,0.6);
+            transform: translate(-50%, -50%);
+            transition: width 0.15s, height 0.15s, background 0.15s;
+        }
+        .guide { font-size: 11px; margin-top: 15px; line-height: 1.8; opacity: 0.6; }
+        #tip {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            font-size: 12px; opacity: 0.4; letter-spacing: 1px;
+            background: rgba(0,0,0,0.5); padding: 6px 14px; border-radius: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui-container">
+        <h3>Particle System</h3>
+        <label>Pilih Warna Partikel</label>
+        <input type="color" id="particleColor" value="#00d2ff">
+        <button id="fullscreenBtn">Full Screen</button>
+        <div class="guide">
+            ✊ <b>Fist:</b> Saturnus<br>
+            ✋ <b>Palm:</b> Disperse<br>
+            ✌️ <b>Peace:</b> I LOVE YOU WAN<br>
+            👌 <b>OK:</b> Heart<br>
+            <br>
+            <b>Gerakkan tangan</b> untuk<br>memindahkan bentuk!
+        </div>
+    </div>
+
+    <div id="gesture-indicator">✨</div>
+    <div id="hand-cursor"></div>
+    <div id="tip">Gerakkan tangan untuk mengontrol partikel</div>
+
+    <div class="video-container">
+        <video id="webcam" autoplay playsinline></video>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        const PARTICLE_COUNT = 20000;
+        let currentGesture = 'open';
+        const colorInput  = document.getElementById('particleColor');
+        const cursor      = document.getElementById('hand-cursor');
+        const indicator   = document.getElementById('gesture-indicator');
+
+        // Posisi target bentuk di dunia 3D (diupdate dari posisi tangan)
+        const shapeOffset = new THREE.Vector3(0, 0, 0);
+        // Posisi tangan raw (0-1, mirrored)
+        let handX = 0.5, handY = 0.5;
+        let handVisible = false;
+
+        // ─── Canvas 2D → text points ────────────────────────────────────────────
+        function buildTextPoints() {
+            const W = 1400, H = 500;
+            const c = document.createElement('canvas');
+            c.width = W; c.height = H;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+            ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.font = 'bold 130px Arial Black, Arial';
+            ctx.fillText('I LOVE YOU', W/2, H*0.32);
+            ctx.font = 'bold 160px Arial Black, Arial';
+            ctx.fillText('W A N', W/2, H*0.75);
+
+            const data = ctx.getImageData(0, 0, W, H).data;
+            const pool = [];
+            for (let y = 0; y < H; y++)
+                for (let x = 0; x < W; x++)
+                    if (data[(y*W+x)*4] > 100) pool.push([x, y]);
+
+            const pts = [];
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const [px, py] = pool[Math.floor(Math.random() * pool.length)];
+                pts.push(
+                    ((px/W) - 0.5) * 15,
+                    -((py/H) - 0.5) * 6,
+                    (Math.random()-0.5) * 0.4
+                );
+            }
+            return pts;
+        }
+
+        const textFlat = buildTextPoints();
+
+        // ─── Three.js ────────────────────────────────────────────────────────────
+        const scene  = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 1000);
+        camera.position.z = 9;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(innerWidth, innerHeight);
+        renderer.setPixelRatio(devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // OrbitControls hanya aktif saat tidak ada tangan
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        // ─── Particles ───────────────────────────────────────────────────────────
+        const geo  = new THREE.BufferGeometry();
+        const pos  = new Float32Array(PARTICLE_COUNT * 3);  // posisi aktual
+        const base = new Float32Array(PARTICLE_COUNT * 3);  // bentuk dasar (tanpa offset)
+
+        for (let i = 0; i < PARTICLE_COUNT*3; i++) {
+            pos[i]  = (Math.random()-0.5) * 20;
+            base[i] = pos[i];
+        }
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+
+        const mat = new THREE.PointsMaterial({
+            size: 0.045, color: 0x00d2ff,
+            transparent: true, opacity: 0.9,
+            blending: THREE.AdditiveBlending, depthWrite: false
+        });
+
+        const ps = new THREE.Points(geo, mat);
+        scene.add(ps);
+
+        // ─── Shape builders (isi array `base`) ──────────────────────────────────
+        function setDisperse() {
+            for (let i = 0; i < PARTICLE_COUNT*3; i++)
+                base[i] = (Math.random()-0.5) * 20;
+        }
+
+        function setHeart() {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const t = Math.random() * Math.PI * 2;
+                base[i*3]   = 16 * Math.pow(Math.sin(t),3) * 0.19;
+                base[i*3+1] = (13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t)) * 0.19;
+                base[i*3+2] = (Math.random()-0.5) * 0.6;
+            }
+        }
+
+        function setSaturn() {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                if (i < PARTICLE_COUNT*0.5) {
+                    const phi   = Math.acos(-1 + 2*i/(PARTICLE_COUNT*0.5));
+                    const theta = Math.sqrt(PARTICLE_COUNT*0.5*Math.PI) * phi;
+                    base[i*3]   = Math.cos(theta)*Math.sin(phi)*2;
+                    base[i*3+1] = Math.sin(theta)*Math.sin(phi)*2;
+                    base[i*3+2] = Math.cos(phi)*2;
+                } else {
+                    const a = Math.random()*Math.PI*2;
+                    const r = 3+Math.random()*2;
+                    base[i*3]   = Math.cos(a)*r;
+                    base[i*3+1] = (Math.random()-0.5)*0.2;
+                    base[i*3+2] = Math.sin(a)*r;
+                }
+            }
+        }
+
+        function setText() {
+            ps.rotation.set(0,0,0);
+            for (let i = 0; i < PARTICLE_COUNT*3; i++)
+                base[i] = textFlat[i];
+        }
+
+        // ─── Hand Tracking ───────────────────────────────────────────────────────
+        const hands = new Hands({
+            locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+        });
+        hands.setOptions({
+            maxNumHands:1, modelComplexity:1,
+            minDetectionConfidence:0.7, minTrackingConfidence:0.7
+        });
+
+        hands.onResults(res => {
+            if (!res.multiHandLandmarks || !res.multiHandLandmarks.length) {
+                handVisible = false;
+                cursor.style.opacity = '0';
+                controls.enabled = true;
+                return;
+            }
+
+            handVisible = true;
+            controls.enabled = false;
+            const lm = res.multiHandLandmarks[0];
+
+            // Titik tengah telapak (landmark 9 = pangkal jari tengah)
+            const palm = lm[9];
+            // MediaPipe X sudah mirror-ready: 0=kiri, 1=kanan dari sudut pandang user
+            // tapi kamera di-flip CSS, jadi kita flip X supaya natural
+            handX = 1 - palm.x;   // mirror
+            handY = palm.y;
+
+            // Update kursor visual
+            cursor.style.left   = (handX * innerWidth)  + 'px';
+            cursor.style.top    = (handY * innerHeight) + 'px';
+            cursor.style.opacity = '1';
+
+            // Map posisi tangan → koordinat 3D
+            // X: -7 ~ +7,  Y: +4 ~ -4 (Y canvas terbalik)
+            const tx = (handX - 0.5) * 14;
+            const ty = -(handY - 0.5) * 8;
+
+            // Smooth interpolasi offset
+            shapeOffset.x += (tx - shapeOffset.x) * 0.12;
+            shapeOffset.y += (ty - shapeOffset.y) * 0.12;
+
+            // Deteksi gesture
+            const iUp = lm[8].y  < lm[6].y;
+            const mUp = lm[12].y < lm[10].y;
+            const rUp = lm[16].y < lm[14].y;
+            const pUp = lm[20].y < lm[18].y;
+            const tid = Math.hypot(lm[4].x-lm[8].x, lm[4].y-lm[8].y);
+
+            let g = 'open';
+            if (!iUp && !mUp && !rUp)            g = 'fist';
+            else if (tid<0.05 && mUp && rUp)     g = 'ok';
+            else if (iUp && mUp && !rUp && !pUp) g = 'peace';
+            else if (iUp && mUp && rUp && pUp)   g = 'open';
+
+            if (g !== currentGesture) {
+                currentGesture = g;
+                if (g==='fist')  { setSaturn();   indicator.innerText='✊'; cursor.style.width='40px'; cursor.style.height='40px'; }
+                if (g==='open')  { setDisperse();  indicator.innerText='✋'; cursor.style.width='28px'; cursor.style.height='28px'; }
+                if (g==='peace') { setText();      indicator.innerText='✌️'; cursor.style.width='22px'; cursor.style.height='22px'; }
+                if (g==='ok')    { setHeart();     indicator.innerText='👌'; cursor.style.width='32px'; cursor.style.height='32px'; }
+            }
+        });
+
+        const cam = new Camera(document.getElementById('webcam'), {
+            onFrame: async () => { await hands.send({ image: document.getElementById('webcam') }); },
+            width: 640, height: 480
+        });
+        cam.start();
+
+        // ─── Animate ─────────────────────────────────────────────────────────────
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const t   = clock.getElapsedTime();
+            const isText = currentGesture === 'peace';
+            const isDisp = currentGesture === 'open';
+            const floatAmp = isText ? 0.0004 : (isDisp ? 0.003 : 0.001);
+
+            const pArr = geo.attributes.position.array;
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i*3;
+                // Target = bentuk dasar + offset posisi tangan
+                const tx = base[i3]   + (isDisp ? 0 : shapeOffset.x);
+                const ty = base[i3+1] + (isDisp ? 0 : shapeOffset.y);
+                const tz = base[i3+2];
+
+                pArr[i3]   += (tx - pArr[i3])   * 0.07;
+                pArr[i3+1] += (ty - pArr[i3+1]) * 0.07;
+                pArr[i3+2] += (tz - pArr[i3+2]) * 0.07;
+
+                // Efek melayang kecil
+                pArr[i3]   += Math.sin(t*0.8 + i*0.07) * floatAmp;
+                pArr[i3+1] += Math.cos(t*0.9 + i*0.05) * floatAmp;
+            }
+
+            geo.attributes.position.needsUpdate = true;
+            mat.color.set(colorInput.value);
+
+            // Rotasi otomatis hanya saat TIDAK ada tangan atau mode disperse
+            if (!handVisible && !isText) {
+                ps.rotation.y += 0.001;
+            } else if (isText) {
+                // Text selalu hadap depan
+                ps.rotation.y *= 0.95;
+                ps.rotation.x *= 0.95;
+            } else if (handVisible && !isText) {
+                // Sedikit tilt mengikuti posisi tangan — efek 3D
+                const targetRotY = (handX - 0.5) * 0.6;
+                const targetRotX = (handY - 0.5) * 0.3;
+                ps.rotation.y += (targetRotY - ps.rotation.y) * 0.05;
+                ps.rotation.x += (targetRotX - ps.rotation.x) * 0.05;
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        // ─── Resize & Fullscreen ─────────────────────────────────────────────────
+        window.addEventListener('resize', () => {
+            camera.aspect = innerWidth/innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(innerWidth, innerHeight);
+        });
+
+        document.getElementById('fullscreenBtn').addEventListener('click', () => {
+            if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+            else document.exitFullscreen();
+        });
+
+    </script>
+</body>
+</html>
